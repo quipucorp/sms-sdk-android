@@ -1,0 +1,60 @@
+package com.quipumarket.sms;
+
+import java.util.List;
+ 
+public interface SmsReader {
+    /**
+     * Initialize the SDK with a token for authentication
+     * @param token The authentication token
+     * @param callback Callback to handle success/failure
+     */
+    void initialize(String token, AuthCallback callback);
+    
+    /**
+     * Check if the SDK is initialized with a valid token
+     * @return true if initialized, false otherwise
+     */
+    boolean isInitialized();
+    
+    /**
+     * Read SMS messages from the device
+     * @param callback Callback to receive SMS messages or error
+     */
+    void readSms(SmsCallback callback);
+    
+    /**
+     * Send SMS messages to the backend server
+     * @param messages List of SMS messages to sync
+     * @param callback Callback to handle success/failure of sync operation
+     */
+    void syncSms(List<SmsMessage> messages, SyncCallback callback);
+    
+    /**
+     * Send SMS messages to the backend server with user and device identifiers
+     * @param messages List of SMS messages to sync
+     * @param userId The user identifier to associate with these SMS messages
+     * @param deviceId The device identifier to associate with these SMS messages
+     * @param callback Callback to handle success/failure of sync operation
+     */
+    void syncSms(List<SmsMessage> messages, String userId, String deviceId, SyncCallback callback);
+    
+    /**
+     * Collect and sync SMS messages in a single operation
+     * @param userId The user identifier to associate with these SMS messages
+     * @param deviceId The device identifier to associate with these SMS messages
+     * @param callback Callback to handle various states of the operation
+     */
+    void collectAndSync(String userId, String deviceId, CombinedCallback callback);
+    
+    /**
+     * Configure a custom endpoint for SMS synchronization
+     * @param endpoint The URL endpoint to send SMS data to
+     */
+    void setSyncEndpoint(String endpoint);
+    
+    /**
+     * Set the batch size for SMS synchronization
+     * @param batchSize Number of messages per batch
+     */
+    void setBatchSize(int batchSize);
+} 

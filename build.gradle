@@ -1,0 +1,91 @@
+plugins {
+    id 'com.android.library'
+    id 'maven-publish'
+}
+
+group = 'com.quipuscore'
+version = '0.0.1'
+
+android {
+    namespace "com.quipuscore.sms"
+    compileSdk 34
+
+    defaultConfig {
+        minSdk 22
+        targetSdk 34
+
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        consumerProguardFiles "consumer-rules.pro"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    
+    publishing {
+        singleVariant("release") {
+            withSourcesJar()
+            withJavadocJar()
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.core:core:1.9.0'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+}
+
+// Maven publishing configuration
+afterEvaluate {
+    publishing {
+        publications {
+            // Creates a Maven publication called "release"
+            release(MavenPublication) {
+                // Applies the component for the release build variant
+                from components.release
+
+                // You can customize attributes of the publication here
+                groupId = 'com.quipuscore'
+                artifactId = 'sms-sdk'
+                version = '0.0.1'
+
+                // Add required pom properties
+                pom {
+                    name = 'SMS SDK'
+                    description = 'Android SDK for reading and syncing SMS messages'
+                    url = 'https://github.com/quipucorp/quipumarket-ionic-plugins'
+                    
+                    licenses {
+                        license {
+                            name = 'MIT License'
+                            url = 'https://opensource.org/licenses/MIT'
+                        }
+                    }
+                    
+                    developers {
+                        developer {
+                            id = 'quipu'
+                            name = 'Quipu Team'
+                            email = 'lvignoni@quipubank.com'
+                        }
+                    }
+                }
+            }
+        }
+
+        repositories {
+            // For local testing - creates a local Maven repository in the build directory
+            maven {
+                name = 'localRepo'
+                url = layout.buildDirectory.dir('repo')
+            }
+        }
+    }
+}
