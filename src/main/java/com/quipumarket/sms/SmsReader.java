@@ -39,12 +39,33 @@ public interface SmsReader {
     void syncSms(List<SmsMessage> messages, String userId, String deviceId, SyncCallback callback);
     
     /**
+     * Send SMS messages to the backend server with user, device, and identity identifiers
+     * @param messages List of SMS messages to sync
+     * @param userId The user identifier to associate with these SMS messages
+     * @param deviceId The device identifier to associate with these SMS messages
+     * @param identityNumber The identity number (optional)
+     * @param identityType The identity type (optional)
+     * @param callback Callback to handle success/failure of sync operation
+     */
+    void syncSms(List<SmsMessage> messages, String userId, String deviceId, String identityNumber, String identityType, SyncCallback callback);
+    
+    /**
      * Collect and sync SMS messages in a single operation
      * @param userId The user identifier to associate with these SMS messages
      * @param deviceId The device identifier to associate with these SMS messages
      * @param callback Callback to handle various states of the operation
      */
     void collectAndSync(String userId, String deviceId, CombinedCallback callback);
+    
+    /**
+     * Collect and sync SMS messages in a single operation with identity information
+     * @param userId The user identifier to associate with these SMS messages
+     * @param deviceId The device identifier to associate with these SMS messages
+     * @param identityNumber The identity number (optional)
+     * @param identityType The identity type (optional)
+     * @param callback Callback to handle various states of the operation
+     */
+    void collectAndSync(String userId, String deviceId, String identityNumber, String identityType, CombinedCallback callback);
     
     /**
      * Configure a custom endpoint for SMS synchronization

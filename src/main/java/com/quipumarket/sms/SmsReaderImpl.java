@@ -5,10 +5,14 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.provider.Telephony;
 import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
+import android.net.NetworkCapabilities;
 
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import okhttp3.Call;
 import okhttp3.Callback;
@@ -23,6 +27,9 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.net.UnknownHostException;
 import javax.net.ssl.SSLException;
+import java.util.zip.GZIPOutputStream;
+import java.io.ByteArrayOutputStream;
+import java.util.Base64;
 
 public class SmsReaderImpl implements SmsReader {
 
@@ -31,20 +38,150 @@ public class SmsReaderImpl implements SmsReader {
     private String currentToken;
     private int batchSize = 500; // Default batch size
     
+    // Dynamic timeout configurations based on network conditions
+    private int connectTimeout = 30;
+    private int readTimeout = 120;
+    private int writeTimeout = 120;
+    
+
+    
     // For local testing with Android emulator (10.0.2.2 is localhost from emulator)
     private final String validationEndpoint = "https://dev.quipubank.com.co/api/sms-sdk/token-validation";
+    // private final String validationEndpoint = "http://10.0.2.2:8080/api/sms-sdk/token-validation";
     private String syncEndpoint = "https://dev.quipubank.com.co/api/sms-sdk/sync-sms";
+    // private String syncEndpoint = "http://10.0.2.2:8080/api/sms-sdk/sync-sms";
 
     public SmsReaderImpl(Context context) {
         this.context = context;
+        // Analyze network conditions on initialization
+        analyzeNetworkConditions();
     }
+
+    /**
+     * Analyzes current network conditions and adjusts timeout parameters accordingly
+     */
+    private void analyzeNetworkConditions() {
+        ConnectivityManager connectivityManager = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (connectivityManager == null) {
+            android.util.Log.w("SmsReaderImpl", "Could not access ConnectivityManager, using default timeouts");
+            return;
+        }
+
+        NetworkInfo activeNetwork = connectivityManager.getActiveNetworkInfo();
+        if (activeNetwork == null || !activeNetwork.isConnected()) {
+            android.util.Log.w("SmsReaderImpl", "No network connection detected, using conservative timeouts");
+            setConservativeTimeouts();
+            return;
+        }
+
+        // Check network type and adjust timeouts
+        switch (activeNetwork.getType()) {
+            case ConnectivityManager.TYPE_WIFI:
+                android.util.Log.i("SmsReaderImpl", "WiFi connection detected, using optimized timeouts");
+                setOptimizedTimeouts();
+                break;
+            case ConnectivityManager.TYPE_MOBILE:
+                // Check mobile network generation
+                NetworkCapabilities capabilities = connectivityManager.getNetworkCapabilities(connectivityManager.getActiveNetwork());
+                if (capabilities != null) {
+                    if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                        android.util.Log.i("SmsReaderImpl", "Mobile WiFi detected, using optimized timeouts");
+                        setOptimizedTimeouts();
+                    } else if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED)) {
+                        android.util.Log.i("SmsReaderImpl", "Good mobile connection detected, using moderate timeouts");
+                        setModerateTimeouts();
+                    } else {
+                        android.util.Log.i("SmsReaderImpl", "Poor mobile connection detected, using conservative timeouts");
+                        setConservativeTimeouts();
+                    }
+                } else {
+                    android.util.Log.i("SmsReaderImpl", "Mobile connection detected, using moderate timeouts");
+                    setModerateTimeouts();
+                }
+                break;
+            default:
+                android.util.Log.i("SmsReaderImpl", "Unknown network type, using conservative timeouts");
+                setConservativeTimeouts();
+                break;
+        }
+    }
+
+    /**
+     * Set optimized timeouts for fast connections (WiFi, good mobile)
+     */
+    private void setOptimizedTimeouts() {
+        this.connectTimeout = 15;
+        this.readTimeout = 60;
+        this.writeTimeout = 60;
+        android.util.Log.d("SmsReaderImpl", "Set optimized timeouts - Connect: " + connectTimeout + "s, Read: " + readTimeout + "s, Write: " + writeTimeout + "s");
+    }
+
+    /**
+     * Set moderate timeouts for average connections
+     */
+    private void setModerateTimeouts() {
+        this.connectTimeout = 30;
+        this.readTimeout = 90;
+        this.writeTimeout = 90;
+        android.util.Log.d("SmsReaderImpl", "Set moderate timeouts - Connect: " + connectTimeout + "s, Read: " + readTimeout + "s, Write: " + writeTimeout + "s");
+    }
+
+    /**
+     * Set conservative timeouts for slow/poor connections
+     */
+    private void setConservativeTimeouts() {
+        this.connectTimeout = 45;
+        this.readTimeout = 180;
+        this.writeTimeout = 180;
+        android.util.Log.d("SmsReaderImpl", "Set conservative timeouts - Connect: " + connectTimeout + "s, Read: " + readTimeout + "s, Write: " + writeTimeout + "s");
+    }
+
+    /**
+     * Creates an OkHttpClient with dynamic timeout configurations based on network conditions
+     */
+    private OkHttpClient createHttpClient() {
+        return new OkHttpClient.Builder()
+            .connectTimeout(connectTimeout, TimeUnit.SECONDS)
+            .readTimeout(readTimeout, TimeUnit.SECONDS)
+            .writeTimeout(writeTimeout, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build();
+    }
+
+    /**
+     * Compresses JSON payload using GZIP and returns base64 encoded string
+     */
+    private String compressPayload(String jsonPayload) throws IOException {
+        ByteArrayOutputStream byteStream = new ByteArrayOutputStream();
+        GZIPOutputStream gzipStream = new GZIPOutputStream(byteStream);
+        
+        try {
+            gzipStream.write(jsonPayload.getBytes("UTF-8"));
+            gzipStream.finish();
+        } finally {
+            gzipStream.close();
+        }
+        
+        byte[] compressed = byteStream.toByteArray();
+        String base64Compressed = Base64.getEncoder().encodeToString(compressed);
+        
+        android.util.Log.d("SmsReaderImpl", "Payload compression: Original: " + jsonPayload.length() + 
+                           " bytes, Compressed: " + compressed.length + " bytes, " +
+                           String.format("%.1f%% reduction", (1 - (double)compressed.length / jsonPayload.length()) * 100));
+        
+        return base64Compressed;
+    }
+
+
 
     @Override
     public void initialize(String token, AuthCallback callback) {
         String appId = context.getPackageName();
         this.currentToken = token;
         
-        OkHttpClient client = new OkHttpClient();
+        android.util.Log.d("SmsReaderImpl", "Initializing SDK with token: " + token );
+        
+        OkHttpClient client = createHttpClient();
 
         JSONObject jsonBody = new JSONObject();
         try {
@@ -182,6 +319,12 @@ public class SmsReaderImpl implements SmsReader {
     
     @Override
     public void syncSms(List<SmsMessage> messages, String userId, String deviceId, SyncCallback callback) {
+        // Call the overloaded method with null identity parameters
+        syncSms(messages, userId, deviceId, null, null, callback);
+    }
+    
+    @Override
+    public void syncSms(List<SmsMessage> messages, String userId, String deviceId, String identityNumber, String identityType, SyncCallback callback) {
         if (!isInitialized()) {
             callback.onError(new SecurityException("SDK not initialized. Please call initialize() with a valid token first."));
             return;
@@ -193,14 +336,20 @@ public class SmsReaderImpl implements SmsReader {
             return;
         }
         
+        // Re-analyze network conditions before sync to ensure optimal settings
+        analyzeNetworkConditions();
+        
+        // Optimize batch size based on total message count
+        optimizeBatchSize(messages.size());
+        
         // If message count is less than batch size, use regular sync
         if (messages.size() <= batchSize) {
-            syncSingleBatch(messages, userId, deviceId, callback);
+            syncSingleBatch(messages, userId, deviceId, identityNumber, identityType, callback);
             return;
         }
         
         // For large collections, use batch processing
-        android.util.Log.d("SmsReaderImpl", "Using batch processing for " + messages.size() + " messages with batch size: " + batchSize);
+        android.util.Log.d("SmsReaderImpl", "Using batch processing for " + messages.size() + " messages with optimized batch size: " + batchSize);
         
         // Create batches
         final List<List<SmsMessage>> batches = new ArrayList<>();
@@ -214,8 +363,10 @@ public class SmsReaderImpl implements SmsReader {
         final int totalBatches = batches.size();
         final List<Exception> errors = new ArrayList<>();
         
+        android.util.Log.i("SmsReaderImpl", "Starting batch processing: " + totalBatches + " batches of ~" + batchSize + " messages each");
+        
         // Process each batch sequentially
-        processNextBatch(batches, 0, totalBatches, userId, deviceId, errors, new SyncCallback() {
+        processNextBatch(batches, 0, totalBatches, userId, deviceId, identityNumber, identityType, errors, new SyncCallback() {
             @Override
             public void onSuccess() {
                 if (errors.isEmpty()) {
@@ -240,23 +391,25 @@ public class SmsReaderImpl implements SmsReader {
      * Process batches of SMS messages sequentially
      */
     private void processNextBatch(List<List<SmsMessage>> batches, int currentIndex, int totalBatches,
-                                  String userId, String deviceId, List<Exception> errors, SyncCallback finalCallback) {
+                                  String userId, String deviceId, String identityNumber, String identityType, List<Exception> errors, SyncCallback finalCallback) {
         if (currentIndex >= batches.size()) {
             // All batches processed
+            android.util.Log.i("SmsReaderImpl", "Batch processing completed. " + errors.size() + " errors out of " + totalBatches + " batches");
             finalCallback.onSuccess();
             return;
         }
         
         List<SmsMessage> currentBatch = batches.get(currentIndex);
-        android.util.Log.d("SmsReaderImpl", "Processing batch " + (currentIndex + 1) + " of " + totalBatches + 
-                           " (" + currentBatch.size() + " messages)");
+        android.util.Log.i("SmsReaderImpl", "Processing batch " + (currentIndex + 1) + " of " + totalBatches + 
+                           " (" + currentBatch.size() + " messages) - " + 
+                           String.format("%.1f%% complete", (currentIndex * 100.0) / totalBatches));
         
-        syncSingleBatch(currentBatch, userId, deviceId, new SyncCallback() {
+        syncSingleBatch(currentBatch, userId, deviceId, identityNumber, identityType, new SyncCallback() {
             @Override
             public void onSuccess() {
                 android.util.Log.d("SmsReaderImpl", "Batch " + (currentIndex + 1) + " of " + totalBatches + " completed successfully");
                 // Process next batch
-                processNextBatch(batches, currentIndex + 1, totalBatches, userId, deviceId, errors, finalCallback);
+                processNextBatch(batches, currentIndex + 1, totalBatches, userId, deviceId, identityNumber, identityType, errors, finalCallback);
             }
             
             @Override
@@ -264,7 +417,13 @@ public class SmsReaderImpl implements SmsReader {
                 android.util.Log.e("SmsReaderImpl", "Batch " + (currentIndex + 1) + " of " + totalBatches + " failed: " + e.getMessage());
                 // Record the error but continue processing batches
                 errors.add(e);
-                processNextBatch(batches, currentIndex + 1, totalBatches, userId, deviceId, errors, finalCallback);
+                // Add a small delay before processing next batch to avoid overwhelming the server
+                try {
+                    Thread.sleep(1000); // 1 second delay
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+                processNextBatch(batches, currentIndex + 1, totalBatches, userId, deviceId, identityNumber, identityType, errors, finalCallback);
             }
         });
     }
@@ -272,16 +431,22 @@ public class SmsReaderImpl implements SmsReader {
     /**
      * Sync a single batch of SMS messages
      */
-    private void syncSingleBatch(List<SmsMessage> messages, String userId, String deviceId, SyncCallback callback) {
+    private void syncSingleBatch(List<SmsMessage> messages, String userId, String deviceId, String identityNumber, String identityType, SyncCallback callback) {
         try {
-            OkHttpClient client = new OkHttpClient.Builder()
-                .retryOnConnectionFailure(true)
-                .build();
+            OkHttpClient client = createHttpClient();
                 
-            // Create the JSON payload
+            // Create the JSON payload - only include fields expected by server
             JSONObject payload = new JSONObject();
+            
+            // Validate token before sending
+            if (currentToken == null || currentToken.isEmpty()) {
+                android.util.Log.e("SmsReaderImpl", "Token is null or empty, cannot sync SMS");
+                callback.onError(new SecurityException("Invalid token: token is null or empty"));
+                return;
+            }
+            
             payload.put("token", currentToken);
-            payload.put("appId", context.getPackageName());
+            payload.put("messages", convertMessagesToJson(messages));
             
             // Add userId and deviceId if provided
             if (userId != null && !userId.isEmpty()) {
@@ -291,10 +456,33 @@ public class SmsReaderImpl implements SmsReader {
             if (deviceId != null && !deviceId.isEmpty()) {
                 payload.put("deviceId", deviceId);
             }
+
+            if (identityNumber != null && !identityNumber.isEmpty()) {
+                payload.put("identityNumber", identityNumber);
+            }
+
+            if (identityType != null && !identityType.isEmpty()) {
+                payload.put("identityType", identityType);
+            }
             
             payload.put("messages", convertMessagesToJson(messages));
             
-            RequestBody body = RequestBody.create(payload.toString(), MediaType.get("application/json; charset=utf-8"));
+            String jsonPayload = payload.toString();
+            
+            // DEBUG: Log the original payload before compression
+            android.util.Log.d("SmsReaderImpl", "Original payload before compression: " + jsonPayload);
+            
+            String compressedPayload = compressPayload(jsonPayload);
+            
+            // Create compressed payload JSON
+            JSONObject compressedRequest = new JSONObject();
+            compressedRequest.put("compressed", true);
+            compressedRequest.put("data", compressedPayload);
+            
+            // DEBUG: Log what we're about to send
+            android.util.Log.d("SmsReaderImpl", "About to send compressed request structure: " + compressedRequest.toString());
+            
+            RequestBody body = RequestBody.create(compressedRequest.toString(), MediaType.get("application/json; charset=utf-8"));
             
             Request request = new Request.Builder()
                 .url(syncEndpoint)
@@ -302,7 +490,7 @@ public class SmsReaderImpl implements SmsReader {
                 .header("Content-Type", "application/json")
                 .build();
                 
-            android.util.Log.d("SmsReaderImpl", "Syncing batch of " + messages.size() + " SMS messages to " + syncEndpoint);
+            android.util.Log.d("SmsReaderImpl", "Syncing compressed batch of " + messages.size() + " SMS messages to " + syncEndpoint);
             
             client.newCall(request).enqueue(new Callback() {
                 @Override
@@ -341,18 +529,34 @@ public class SmsReaderImpl implements SmsReader {
         } catch (JSONException e) {
             android.util.Log.e("SmsReaderImpl", "JSON error preparing batch sync payload: " + e.getMessage());
             callback.onError(e);
+        } catch (IOException e) {
+            android.util.Log.e("SmsReaderImpl", "Compression error preparing batch sync payload: " + e.getMessage());
+            callback.onError(e);
         }
     }
     
     @Override
     public void collectAndSync(String userId, String deviceId, CombinedCallback callback) {
-        android.util.Log.d("SmsReaderImpl", "Collecting and syncing SMS with userId: " + userId + ", deviceId: " + deviceId);
+        // Call the overloaded method with null identity parameters
+        collectAndSync(userId, deviceId, null, null, callback);
+    }
+    
+    @Override
+    public void collectAndSync(String userId, String deviceId, String identityNumber, String identityType, CombinedCallback callback) {
+        android.util.Log.d("SmsReaderImpl", "Collecting and syncing SMS with userId: " + userId + ", deviceId: " + deviceId + 
+                           ", identityNumber: " + (identityNumber != null ? identityNumber : "null") + 
+                           ", identityType: " + (identityType != null ? identityType : "null"));
+        
+        // Analyze network conditions before starting the operation
+        analyzeNetworkConditions();
         
         readSms(new SmsCallback() {
             @Override
             public void onSuccess(List<SmsMessage> messages) {
-                // Use the new syncSms method that includes userId and deviceId
-                syncSms(messages, userId, deviceId, new SyncCallback() {
+                android.util.Log.i("SmsReaderImpl", "Successfully read " + messages.size() + " SMS messages, starting sync with optimized settings");
+                
+                // Use the new syncSms method that includes identity parameters
+                syncSms(messages, userId, deviceId, identityNumber, identityType, new SyncCallback() {
                     @Override
                     public void onSuccess() {
                         callback.onSuccess(messages);
@@ -393,6 +597,26 @@ public class SmsReaderImpl implements SmsReader {
     }
     
     /**
+     * Optimize batch size based on message count for better performance
+     * @param totalMessages Total number of messages to process
+     */
+    private void optimizeBatchSize(int totalMessages) {
+        if (totalMessages > 10000) {
+            // For very large datasets, use smaller batches to avoid timeouts
+            this.batchSize = 500;
+            android.util.Log.i("SmsReaderImpl", "Large dataset detected (" + totalMessages + " messages), reducing batch size to " + this.batchSize);
+        } else if (totalMessages > 5000) {
+            // For medium-large datasets, use moderate batch size
+            this.batchSize = 700;
+            android.util.Log.i("SmsReaderImpl", "Medium-large dataset detected (" + totalMessages + " messages), setting batch size to " + this.batchSize);
+        } else {
+            // For smaller datasets, use default batch size
+            this.batchSize = 900;
+            android.util.Log.i("SmsReaderImpl", "Standard dataset size (" + totalMessages + " messages), using default batch size: " + this.batchSize);
+        }
+    }
+    
+    /**
      * Configure the SDK based on the environment identified from the token
      * @param environment "sandbox" or "production"
      */
@@ -400,6 +624,7 @@ public class SmsReaderImpl implements SmsReader {
         if ("sandbox".equalsIgnoreCase(environment)) {
             // Configure for sandbox environment
             this.syncEndpoint = "https://dev.quipubank.com.co/api/sms-sdk/sync-sms";
+            // this.syncEndpoint = "http://10.0.2.2:8080/api/sms-sdk/sync-sms";
             android.util.Log.i("SmsReaderImpl", "Configured for SANDBOX environment");
         } else if ("production".equalsIgnoreCase(environment)) {
             // Configure for production environment
